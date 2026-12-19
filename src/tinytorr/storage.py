@@ -1,18 +1,10 @@
-import os
 import hashlib
+from pathlib import Path
 from typing import Optional, BinaryIO
 from dataclasses import dataclass
 
 
-class Content:
-    """
-    Files associated with a torrent.
-
-    :param base_path: The path to store the files into.
-    :param piece_length: Length of a torrent piece in bytes.
-    :param pieces: List of pieces containing hashes and acquired states.
-    :param files: List of files containing paths relative to base and lengths in bytes. 
-    """
+class Storage:
 
     @dataclass
     class Piece:
@@ -21,11 +13,17 @@ class Content:
 
     @dataclass
     class File:
-        relative_path: str
+        relative_path: Path
         length: int
 
-    def __init__(self, base_path: str, piece_length: int, pieces: list[Piece], files: list[File]) -> None:
-        base_path = os.path.expanduser(base_path) 
+    def __init__(
+        self, 
+        base_path: Path, 
+        piece_length: int, 
+        pieces: list[Piece], 
+        files: list[File]
+    ) -> None:
+        base_path = base_path.expanduser()
 
         self._piece_length = piece_length
         self._pieces = pieces
@@ -34,20 +32,9 @@ class Content:
         
     @property
     def bitfield(self) -> list[bool]:
-        """
-        Requests the bitfield representing the acquired pieces.
-
-        :returns: A boolean for each piece, true if the piece has been acquired.
-        """
         return [piece.acquired for piece in self._pieces]
 
     def put(self, piece_id: int, buffer: bytes) -> None:
-        """
-        Associates a piece with a buffer. Stores the buffer in all necessary files.
-
-        :param piece_id: ID of the received piece.
-        :param buffer: Data received for the piece.
-        """
         if piece_id < 0 or piece_id >= len(self._pieces):
             raise ValueError("Unexpected piece ID.")
 
@@ -71,14 +58,6 @@ class Content:
         self._pieces[piece_id].acquired = True
 
     def retrieve(self, piece_id: int) -> bytes:
-        """
-        Queries a piece from content. Reads bytes from all the necessary files.
-        
-        :param piece_id: ID of the requested piece. 
-
-        :returns: Buffer containing the requested piece data.
-        """
-
         if piece_id < 0 or piece_id >= len(self._pieces):
             raise ValueError("Unexpected piece ID.")
 
@@ -109,24 +88,24 @@ class Content:
         return bytes(buffer)
 
     def close(self) -> None:
-        """
-        Closes all the file handles that have been opened.
-        """
-
         for handle in self._handles:
             handle.close()
 
-    def _initialize_handles(self, base_path: str, files: list[File]) -> list[BinaryIO]:
+    def _initialize_handles(self, base_path: Path, files: list[File]) -> list[BinaryIO]:
         handles = []
 
         for file in files:
-            path = os.path.join(base_path, file.relative_path)
-            os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+            target_path = base_path.joinpath(file.relative_path)
 
-            if os.path.isfile(path): 
-                handles.append(open(path, "rb+"))
+            if not target_path.is_relative_to(base_path):
+                raise ValueError("File path points outside base path.")
+
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+
+            if target_path.is_file(): 
+                handles.append(open(target_path, "rb+"))
             else: 
-                handles.append(open(path, "wb+"))
+                handles.append(open(target_path, "wb+"))
 
         return handles
 
@@ -163,5 +142,28 @@ class Content:
             self._piece_length,
             self._boundaries[-1] - piece_id * self._piece_length
         )
+
+
+class StoragePool:
+    def __init__(self):
+        self._map = {}
+
+    def put(self, info_hash: bytes, storage: Storage) -> None:
+        if len(info_hash) != 20:
+            raise ValueError("Info hash must be exactly 20 bytes.")
+
+        if info_hash in self._map:
+            raise ValueError("Info hash already exists in pool.")
+        
+        self._map[info_hash] = storage
+
+    def retrieve(self, info_hash: bytes) -> Storage:
+        if info_hash not in self._map:
+            raise ValueError("Info hash does not exist in pool.")
+
+        return self._map[info_hash]
+
+    def contains(self, info_hash: bytes) -> bool:
+        return info_hash in self._map
 
 
